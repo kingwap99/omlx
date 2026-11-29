@@ -582,7 +582,9 @@ def quantize(
         widths = plan_widths(inventory, allocation, scores)
         oqh_planned = planned_bytes(inventory, allocation, widths)
     destination.parent.mkdir(parents=True, exist_ok=True)
-    if shutil.disk_usage(destination.parent).free < budget["tensor_bytes"] + 1024**3:
+    from omlx.utils.disk_space import free_bytes
+
+    if free_bytes(destination.parent) < budget["tensor_bytes"] + 1024**3:
         raise OSError("Insufficient space for V4.1 export plus 1 GiB headroom")
     destination.mkdir()
     report = {

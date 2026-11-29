@@ -2598,7 +2598,7 @@ class TestEffectiveMaxSize:
         mock_usage = self._make_disk_usage(
             total=1000 * 1024**3, used=500 * 1024**3, free=500 * 1024**3
         )
-        with patch("shutil.disk_usage", return_value=mock_usage):
+        with patch("omlx.cache.paged_ssd_cache._disk_usage", return_value=mock_usage):
             effective = manager._get_effective_max_size()
 
         # disk_available = 0 + 500GB = 500GB, disk_limit = 495GB
@@ -2619,7 +2619,7 @@ class TestEffectiveMaxSize:
         mock_usage = self._make_disk_usage(
             total=500 * 1024**3, used=410 * 1024**3, free=90 * 1024**3
         )
-        with patch("shutil.disk_usage", return_value=mock_usage):
+        with patch("omlx.cache.paged_ssd_cache._disk_usage", return_value=mock_usage):
             effective = manager._get_effective_max_size()
 
         # disk_limit = int(100GB * 0.99) = 99GB
@@ -2647,7 +2647,7 @@ class TestEffectiveMaxSize:
             manager._pending_write_hashes.add(block_hash)
             manager._disk_usage_cache = None
             with patch(
-                "shutil.disk_usage", return_value=self._make_disk_usage(1000, 700, 300)
+                "omlx.cache.paged_ssd_cache._disk_usage", return_value=self._make_disk_usage(1000, 700, 300)
             ):
                 assert manager.max_size == 150
         finally:
@@ -2662,7 +2662,7 @@ class TestEffectiveMaxSize:
             max_size_bytes=50 * 1024**3,
         )
 
-        with patch("shutil.disk_usage", side_effect=OSError("disk error")):
+        with patch("omlx.cache.paged_ssd_cache._disk_usage", side_effect=OSError("disk error")):
             effective = manager._get_effective_max_size()
 
         assert effective == 50 * 1024**3
@@ -2679,7 +2679,7 @@ class TestEffectiveMaxSize:
             mock_usage = self._make_disk_usage(
                 1000 * 1024**3, 500 * 1024**3, 500 * 1024**3
             )
-            with patch("shutil.disk_usage", return_value=mock_usage) as mock_du:
+            with patch("omlx.cache.paged_ssd_cache._disk_usage", return_value=mock_usage) as mock_du:
                 assert manager.max_size == expected_gib * 1024**3
                 manager._index._total_size = 100 * 1024**3
                 assert manager.max_size == expected_gib * 1024**3
@@ -2708,7 +2708,7 @@ class TestEffectiveMaxSize:
         mock_usage = self._make_disk_usage(
             total=200 * 1024**3, used=190 * 1024**3, free=10 * 1024**3
         )
-        with patch("shutil.disk_usage", return_value=mock_usage):
+        with patch("omlx.cache.paged_ssd_cache._disk_usage", return_value=mock_usage):
             stats = manager.get_stats_dict()
 
         assert stats["utilization"] <= 1.0
@@ -2730,7 +2730,7 @@ class TestEffectiveMaxSize:
             used=190 * 1024**3,
             free=10 * 1024**3,
         )
-        with patch("shutil.disk_usage", return_value=mock_usage):
+        with patch("omlx.cache.paged_ssd_cache._disk_usage", return_value=mock_usage):
             effective = manager._get_effective_max_size()
 
         expected = int(70 * 1024**3 * 0.99)
@@ -2747,7 +2747,7 @@ class TestEffectiveMaxSize:
         mock_usage = self._make_disk_usage(
             total=500 * 1024**3, used=450 * 1024**3, free=50 * 1024**3
         )
-        with patch("shutil.disk_usage", return_value=mock_usage):
+        with patch("omlx.cache.paged_ssd_cache._disk_usage", return_value=mock_usage):
             stats_dict = manager.get_stats_dict()
             stats_obj = manager.get_stats()
 
@@ -2770,7 +2770,7 @@ class TestEffectiveMaxSize:
         mock_usage = self._make_disk_usage(
             total=500 * 1024**3, used=450 * 1024**3, free=50 * 1024**3
         )
-        with patch("shutil.disk_usage", return_value=mock_usage):
+        with patch("omlx.cache.paged_ssd_cache._disk_usage", return_value=mock_usage):
             assert manager.max_size < 200 * 1024**3
             assert manager.configured_max_size == 200 * 1024**3
 
@@ -2784,7 +2784,7 @@ class TestEffectiveMaxSize:
         manager._disk_usage_cache_time -= 31.0
 
         with (
-            patch("shutil.disk_usage", side_effect=OSError("mount gone")),
+            patch("omlx.cache.paged_ssd_cache._disk_usage", side_effect=OSError("mount gone")),
             caplog.at_level(logging.WARNING),
         ):
             effective = manager._get_effective_max_size()
@@ -2808,7 +2808,7 @@ class TestEffectiveMaxSize:
         )
         assert not missing_dir.exists()
         with (
-            patch("shutil.disk_usage") as disk_usage,
+            patch("omlx.cache.paged_ssd_cache._disk_usage") as disk_usage,
             caplog.at_level(logging.WARNING),
         ):
             effective = manager._get_effective_max_size()
@@ -2828,7 +2828,7 @@ class TestEffectiveMaxSize:
             total=500 * 1024**3, used=495 * 1024**3, free=5 * 1024**3
         )
         with (
-            patch("shutil.disk_usage", return_value=mock_usage),
+            patch("omlx.cache.paged_ssd_cache._disk_usage", return_value=mock_usage),
             caplog.at_level(logging.WARNING),
         ):
             manager._enforce_size_limit_for_new_block()

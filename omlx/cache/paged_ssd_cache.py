@@ -23,7 +23,6 @@ import json
 import logging
 import os
 import queue
-import shutil
 import stat
 import struct
 import threading
@@ -37,6 +36,7 @@ from typing import Any
 import numpy as np
 
 from omlx.utils.formatting import format_bytes
+from omlx.utils.disk_space import disk_usage as _disk_usage
 
 from ..utils.fatal import fatal_exit
 from .interface import CacheManager
@@ -1911,7 +1911,7 @@ class PagedSSDCacheManager(CacheManager):
         self._lock = threading.RLock()
 
         # Disk usage cache for dynamic effective max size (30s TTL)
-        self._disk_usage_cache = None  # type: shutil._ntuple_diskusage | None
+        self._disk_usage_cache = None  # type: Any | None  # free-space sample
         self._disk_usage_cache_time: float = 0.0
         self._disk_cache_size_at_check: int = 0
         self._last_disk_pressure_warn: float = 0.0
@@ -2011,7 +2011,7 @@ class PagedSSDCacheManager(CacheManager):
         disk_info = ""
         if self._cache_dir:
             try:
-                du = shutil.disk_usage(self._cache_dir)
+                du = _disk_usage(self._cache_dir)
                 disk_info = (
                     f", disk_free={format_bytes(du.free)}, "
                     f"cache_used={format_bytes(self._tracked_ssd_size())}, "
@@ -5007,7 +5007,7 @@ class PagedSSDCacheManager(CacheManager):
         Explicit limits retain the 99% disk-space guard.
         Sampling both sizes together keeps writes from increasing the cached budget.
 
-        Uses a 30-second TTL cache for shutil.disk_usage() results.
+        Uses a 30-second TTL cache for free-space reads.
         """
         # Hot-cache-only mode never touches the SSD directory (init skips
         # creating it), so disk headroom is irrelevant here; querying it
@@ -5026,7 +5026,7 @@ class PagedSSDCacheManager(CacheManager):
                 or now - self._disk_usage_cache_time > 30.0
             ):
                 try:
-                    self._disk_usage_cache = shutil.disk_usage(self._cache_dir)
+                    self._disk_usage_cache = _disk_usage(self._cache_dir)
                 except OSError as e:
                     logger.warning(
                         f"Failed to check disk usage for SSD cache dir "

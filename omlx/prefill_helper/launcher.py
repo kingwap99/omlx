@@ -196,6 +196,7 @@ def _link_speed(
 
 _INFO = (
     "import json, os, re, shutil, subprocess, sys, omlx, mlx.core as mx; "
+    "from omlx.utils.disk_space import free_bytes as _fb; "
     "import omlx.prefill_helper.lending as L; "
     "h = json.loads(sys.argv[1]) if len(sys.argv) > 1 else None; "
     "h and L.record_host(h['node_id'], h['name']); "
@@ -210,7 +211,7 @@ _INFO = (
     "'on_battery': 'Battery Power' in p, "
     "'available': page * sum(pages.get(k, 0) for k in "
     "('free', 'inactive', 'speculative', 'purgeable')), "
-    "'disk_free': shutil.disk_usage(os.path.expanduser('~')).free, "
+    "'disk_free': _fb(os.path.expanduser('~')), "
     "'lending': {k: m.get(k) for k in ('host', 'model', 'active_gib')} "
     "if m else None}))"
 )
@@ -266,6 +267,14 @@ def required_files(
 # and the other copies there (the running helper's is never offered).
 _PROBE = r"""
 import json, os, shutil, sys
+try:
+    from omlx.utils.disk_space import free_bytes
+except ImportError:
+    def free_bytes(path):
+        parent = path
+        while not os.path.exists(parent):
+            parent = os.path.dirname(parent)
+        return shutil.disk_usage(parent).free
 req = json.loads(sys.argv[1])
 home = os.path.expanduser("~")
 dirs = []
@@ -317,13 +326,21 @@ parent = copy
 while not os.path.isdir(parent):
     parent = os.path.dirname(parent)
 print(json.dumps({"found": found, "copy": copy, "missing": missing, "copies": copies,
-                  "free": shutil.disk_usage(parent).free}))
+                  "free": free_bytes(parent)}))
 """
 
 # Removes copies by folder name, only directly inside the copy folder and
 # never the running helper's.
 _DELETE = r"""
 import json, os, shutil, sys
+try:
+    from omlx.utils.disk_space import free_bytes
+except ImportError:
+    def free_bytes(path):
+        parent = path
+        while not os.path.exists(parent):
+            parent = os.path.dirname(parent)
+        return shutil.disk_usage(parent).free
 req = json.loads(sys.argv[1])
 root = os.path.realpath(os.path.expanduser(req["copy_dir"]))
 running = ""
@@ -342,7 +359,7 @@ for name in req["names"]:
 parent = root
 while not os.path.isdir(parent):
     parent = os.path.dirname(parent)
-print(json.dumps({"free": shutil.disk_usage(parent).free}))
+print(json.dumps({"free": free_bytes(parent)}))
 """
 
 

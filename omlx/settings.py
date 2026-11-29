@@ -25,13 +25,13 @@ import json
 import logging
 import math
 import os
-import shutil
 from dataclasses import asdict, dataclass, field
 from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, get_args
 
 from .config import parse_size
+from .utils.disk_space import disk_usage as _disk_usage
 
 if TYPE_CHECKING:
     from .scheduler import SchedulerConfig
@@ -123,7 +123,7 @@ def get_ssd_capacity(path: str | Path) -> int:
         check_path = check_path.parent
 
     try:
-        usage = shutil.disk_usage(check_path)
+        usage = _disk_usage(check_path)
         return usage.total
     except OSError as e:
         logger.warning(f"Could not get disk capacity for {path}: {e}")
@@ -136,7 +136,7 @@ def get_auto_ssd_cache_size(cache_dir: Path) -> int:
     check_path = cache_dir
     while not check_path.exists() and check_path.parent != check_path:
         check_path = check_path.parent
-    free_bytes = shutil.disk_usage(check_path).free
+    free_bytes = _disk_usage(check_path).free
     cache_bytes = 0
     roots = [cache_dir / prefix for prefix in "0123456789abcdef"]
     roots.append(cache_dir / "_gdn_sidecars")

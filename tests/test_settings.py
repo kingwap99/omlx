@@ -476,7 +476,7 @@ class TestCacheSettings:
         sidecars.mkdir(parents=True)
         (sidecars / "state.safetensors").write_bytes(b"x" * 40)
         (cache_dir / "unrelated").write_bytes(b"x" * 100)
-        with patch("omlx.settings.shutil.disk_usage") as usage:
+        with patch("omlx.settings._disk_usage") as usage:
             usage.return_value.free = 200
             assert settings.get_ssd_cache_max_size_bytes(tmp_path) == 150
             config = GlobalSettings(base_path=tmp_path).to_scheduler_config()

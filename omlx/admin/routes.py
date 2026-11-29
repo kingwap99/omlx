@@ -113,6 +113,7 @@ from ..settings import (
     burst_decode_env,
 )
 from ..utils import gpu_power
+from ..utils.disk_space import disk_usage, free_bytes
 from ..utils.fatal import is_command_buffer_error
 from ..utils.hardware import (
     compute_owner_hash,
@@ -1925,7 +1926,7 @@ def get_ssd_disk_info(cache_dir: str) -> dict:
         check_path = Path(cache_dir).expanduser().resolve()
         while not check_path.exists() and check_path.parent != check_path:
             check_path = check_path.parent
-        stat = shutil.disk_usage(check_path)
+        stat = disk_usage(check_path)
         return {
             "total_bytes": stat.total,
             "total_formatted": format_size(stat.total),
@@ -8448,11 +8449,8 @@ async def get_recommended_models(
 def _free_disk_bytes(path: str | Path) -> int:
     """Free bytes on the volume holding `path` (or its nearest existing parent)."""
     try:
-        check_path = Path(path).expanduser()
-        while not check_path.exists() and check_path.parent != check_path:
-            check_path = check_path.parent
-        return shutil.disk_usage(check_path).free
-    except OSError:
+        return free_bytes(path)
+    except (OSError, RuntimeError):
         return 0
 
 
@@ -9061,7 +9059,7 @@ async def _run_model_move(move_id: str) -> None:
         except OSError:
             # EXDEV (cross-device) and anything rename cannot do: copy,
             # verify, then delete the source.
-            free = shutil.disk_usage(dest.parent).free
+            free = free_bytes(dest.parent)
             required = sum(
                 f.stat().st_size for f in src.rglob("*") if f.is_file()
             )
@@ -9171,7 +9169,7 @@ async def move_hf_model(
     except OSError:
         same_volume = False
     if not same_volume:
-        free = shutil.disk_usage(dest_root).free
+        free = free_bytes(dest_root)
         if required > free:
             raise HTTPException(
                 status_code=400,

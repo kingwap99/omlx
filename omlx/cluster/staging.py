@@ -1428,15 +1428,9 @@ def free_disk_bytes(path: str | Path, *, ssh_target: str | None = None) -> int:
                 except ValueError:
                     continue
         return 0
-    import shutil
+    from ..utils.disk_space import free_bytes
 
-    target = Path(path).expanduser()
-    while not target.exists() and target.parent != target:
-        target = target.parent
-    try:
-        return int(shutil.disk_usage(target).free)
-    except OSError:
-        return 0
+    return free_bytes(path)
 
 
 def check_disk_for_staging(
