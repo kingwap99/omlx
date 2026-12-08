@@ -64,6 +64,38 @@ def test_unscanned_dir_is_excluded_but_stays_configured(tmp_path):
     assert settings.get_scan_model_dirs() == [fast.resolve()]
 
 
+def test_scan_dirs_keep_the_hf_cache_and_drop_the_backup(tmp_path, monkeypatch):
+    """The HF cache is never subject to the scan policy; a backup dir is."""
+    local = tmp_path / "local"
+    nas = tmp_path / "nas"
+    hf = tmp_path / "hf"
+    for d in (local, nas, hf):
+        d.mkdir()
+    monkeypatch.setenv("HF_HUB_CACHE", str(hf))
+
+    settings = GlobalSettings(base_path=tmp_path / "omlx")
+    settings.model.model_dirs = [str(local), str(nas)]
+    settings.model.scan_dirs = [str(local)]
+
+    scanned = settings.get_scan_model_dirs()
+    assert local.resolve() in scanned
+    assert hf.resolve() in scanned
+    assert nas.resolve() not in scanned
+    # The backup dir stays configured for downloads and copies.
+    assert nas.resolve() in settings.get_effective_model_dirs()
+
+
+def test_scan_policy_normalizes_symlinked_paths(tmp_path):
+    """/private on macOS must not defeat the comparison."""
+    real = tmp_path / "models"
+    real.mkdir()
+    settings = GlobalSettings(base_path=tmp_path / "omlx")
+    settings.model.model_dirs = [str(real)]
+    settings.model.scan_dirs = [str(real)]
+
+    assert settings.model.is_scanned(real)
+    assert settings.model.is_scanned(Path(str(real) + "/."))
+
 def test_unscanned_dir_round_trips_through_settings(tmp_path):
     model = ModelSettings(
         model_dirs=["/a", "/b"], scan_dirs=["/a"]

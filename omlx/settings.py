@@ -335,11 +335,24 @@ class ModelSettings:
         """Whether a path is one of the directories discovery scans."""
         if not self.scan_dirs:
             return True
-        target = Path(os.path.abspath(Path(path).expanduser()))
+        target = self._normalized_dir(path)
         for entry in self.scan_dirs:
-            if Path(os.path.abspath(Path(entry).expanduser())) == target:
+            if self._normalized_dir(entry) == target:
                 return True
         return False
+
+    @staticmethod
+    def _normalized_dir(path: Path | str) -> Path:
+        """Compare two paths the same way on macOS (/private symlinks)."""
+        import os as _os
+
+        candidate = Path(path).expanduser()
+        try:
+            if candidate.exists():
+                return candidate.resolve()
+        except OSError:
+            pass
+        return Path(_os.path.abspath(candidate))
 
     def to_dict(self) -> dict[str, Any]:
         """Convert to dictionary."""
@@ -1664,10 +1677,15 @@ class GlobalSettings:
         """
         if not self.model.scan_dirs:
             return self.get_effective_model_dirs()
+        # The Hugging Face cache is not one of the configured model dirs, so
+        # the scan policy never applies to it: its models stay loadable.
+        hf_cache = (
+            self.get_hf_cache_dir() if self.huggingface.hf_cache_enabled else None
+        )
         return [
             path
             for path in self.get_effective_model_dirs()
-            if self.model.is_scanned(path)
+            if self.model.is_scanned(path) or (hf_cache and path == hf_cache)
         ]
 
     def save(self) -> None:
