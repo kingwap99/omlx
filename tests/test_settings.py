@@ -309,6 +309,7 @@ class TestModelSettings:
         result = settings.to_dict()
         assert result == {
             "model_dirs": ["/models"],
+            "scan_dirs": [],
             "model_dir": "/models",
             "model_fallback": False,
             "hide_helper_models": False,

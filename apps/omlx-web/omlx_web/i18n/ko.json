@@ -2496,5 +2496,15 @@
   "models.manager.move_space_warn": "공간 부족 가능성",
   "models.manager.move_done_note": "모델이 이동되었습니다. 목록을 새로고침했습니다.",
   "models.manager.move_close": "닫기",
-  "js.error.move_model_failed": "모델 이동을 시작하지 못했습니다"
+  "js.error.move_model_failed": "모델 이동을 시작하지 못했습니다",
+  "settings.model.scan_dir": "Scan",
+  "settings.model.scan_dir_hint": "List and load models from this directory. Turn off for a slow backup volume: it stays a copy destination but is never scanned.",
+  "models.manager.copy_tooltip": "Copy to a backup model directory",
+  "models.manager.copy_title": "Copy model",
+  "models.manager.copy_yes": "Copy",
+  "models.manager.copy_starting": "Starting copy...",
+  "models.manager.copy_verifying": "Verifying",
+  "models.manager.copy_done_note": "Model copied. The source stays usable.",
+  "models.manager.copy_requires_dest": "Pick a destination directory first",
+  "js.error.copy_model_failed": "Failed to start the model copy"
 }

@@ -283,6 +283,10 @@ class ModelSettings:
     """Model configuration settings."""
 
     model_dirs: list[str] = field(default_factory=list)  # [] means ~/.omlx/models
+    # Model directories discovery may scan. A directory left out here stays a
+    # valid model dir for downloads, copies and moves, but its models are not
+    # listed or loadable: a slow network backup should not serve live models.
+    scan_dirs: list[str] = field(default_factory=list)  # [] means every dir
     model_dir: str | None = None  # Deprecated: kept for backward compatibility
     model_fallback: bool = False  # Use default model when requested model not found
     hide_helper_models: bool = (
@@ -317,10 +321,31 @@ class ModelSettings:
         """
         return self.get_model_dirs(base_path)[0]
 
+    def get_scan_dirs(self, base_path: Path) -> list[Path]:
+        """Directories discovery may scan.
+
+        An empty setting means "scan every model dir", so an installation
+        that never touches this keeps working unchanged.
+        """
+        if not self.scan_dirs:
+            return self.get_model_dirs(base_path)
+        return [Path(d).expanduser().resolve() for d in self.scan_dirs]
+
+    def is_scanned(self, path: Path) -> bool:
+        """Whether a path is one of the directories discovery scans."""
+        if not self.scan_dirs:
+            return True
+        target = Path(os.path.abspath(Path(path).expanduser()))
+        for entry in self.scan_dirs:
+            if Path(os.path.abspath(Path(entry).expanduser())) == target:
+                return True
+        return False
+
     def to_dict(self) -> dict[str, Any]:
         """Convert to dictionary."""
         return {
             "model_dirs": self.model_dirs,
+            "scan_dirs": self.scan_dirs,
             "model_dir": self.model_dirs[0] if self.model_dirs else self.model_dir,
             "model_fallback": self.model_fallback,
             "hide_helper_models": self.hide_helper_models,
@@ -335,6 +360,7 @@ class ModelSettings:
             model_dirs = [data["model_dir"]]
         return cls(
             model_dirs=model_dirs,
+            scan_dirs=data.get("scan_dirs", []),
             model_dir=data.get("model_dir"),
             model_fallback=data.get("model_fallback", False),
             hide_helper_models=data.get("hide_helper_models", False),
@@ -1587,7 +1613,7 @@ class GlobalSettings:
     def get_effective_model_dirs(
         self, model_dirs: list[str] | None = None
     ) -> list[Path]:
-        """Return model directories in discovery order, including HF cache."""
+        """Return every model directory, including ones discovery skips."""
         if model_dirs is None:
             configured = self.model.get_model_dirs(self.base_path)
         elif model_dirs:
@@ -1623,6 +1649,20 @@ class GlobalSettings:
             add(directory)
 
         return effective
+
+    def get_scan_model_dirs(self) -> list[Path]:
+        """Effective model dirs that discovery may scan.
+
+        This is what startup discovery, /v1/models and the model manager read,
+        so a directory marked unscanned is never listed or loaded.
+        """
+        if not self.model.scan_dirs:
+            return self.get_effective_model_dirs()
+        return [
+            path
+            for path in self.get_effective_model_dirs()
+            if self.model.is_scanned(path)
+        ]
 
     def save(self) -> None:
         """Save current settings to the settings file."""

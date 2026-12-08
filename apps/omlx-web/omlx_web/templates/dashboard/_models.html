@@ -202,6 +202,20 @@
                                                         <i data-lucide="folder-input" class="w-4 h-4"></i>
                                                     </button>
                                                 </template>
+                                                <template x-if="!hfCopyRow(model.name) && model.source_type !== 'hf_cache' && model.model_format !== 'gguf' && backupDirChoices(model).length > 0">
+                                                    <button @click="openCopyDialog(model)"
+                                                            class="p-1.5 text-neutral-400 hover:text-neutral-700 hover:bg-neutral-100 rounded-lg transition-all"
+                                                            :title="window.t('models.manager.copy_tooltip')">
+                                                        <i data-lucide="copy" class="w-4 h-4"></i>
+                                                    </button>
+                                                </template>
+                                                <template x-if="hfCopyRow(model.name) && hfCopyRow(model.name).status !== 'done'">
+                                                    <button @click="openCopyDialog(model)"
+                                                            class="badge whitespace-nowrap cursor-pointer"
+                                                            :class="hfCopyRow(model.name).status === 'error' ? 'bg-red-50 text-red-700 border-red-200 hover:bg-red-100' : 'bg-sky-50 text-sky-700 border-sky-200 hover:bg-sky-100'"
+                                                            :title="window.t('models.manager.copy_tooltip')"
+                                                            x-text="copyLabel(hfCopyRow(model.name))"></button>
+                                                </template>
                                                 <template x-if="hfMoveRow(model.name) && hfMoveRow(model.name).status !== 'done'">
                                                     <button @click="openMoveDialog(model)"
                                                             class="badge whitespace-nowrap cursor-pointer"

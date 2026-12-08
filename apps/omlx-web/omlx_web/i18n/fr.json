@@ -2496,5 +2496,15 @@
   "models.manager.move_space_warn": "Peut ne pas tenir",
   "models.manager.move_done_note": "Modèle déplacé. La liste a été actualisée.",
   "models.manager.move_close": "Fermer",
-  "js.error.move_model_failed": "Échec du lancement du déplacement du modèle"
+  "js.error.move_model_failed": "Échec du lancement du déplacement du modèle",
+  "settings.model.scan_dir": "Scan",
+  "settings.model.scan_dir_hint": "List and load models from this directory. Turn off for a slow backup volume: it stays a copy destination but is never scanned.",
+  "models.manager.copy_tooltip": "Copy to a backup model directory",
+  "models.manager.copy_title": "Copy model",
+  "models.manager.copy_yes": "Copy",
+  "models.manager.copy_starting": "Starting copy...",
+  "models.manager.copy_verifying": "Verifying",
+  "models.manager.copy_done_note": "Model copied. The source stays usable.",
+  "models.manager.copy_requires_dest": "Pick a destination directory first",
+  "js.error.copy_model_failed": "Failed to start the model copy"
 }

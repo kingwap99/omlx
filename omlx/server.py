@@ -779,7 +779,7 @@ async def lifespan(app: FastAPI):
                             )
                             dir_list = [
                                 str(d)
-                                for d in settings.get_effective_model_dirs()
+                                for d in settings.get_scan_model_dirs()
                             ]
                             pinned = (
                                 _server_state.settings_manager.get_pinned_model_ids()
@@ -2706,7 +2706,9 @@ def init_server(
     else:
         dir_list = list(model_dirs)
     if global_settings and hasattr(global_settings, "get_effective_model_dirs"):
-        dir_list = [str(d) for d in global_settings.get_effective_model_dirs()]
+        # Discovery only reads scanned dirs; an unscanned (backup) dir stays
+        # configured for downloads and copies but never reaches the pool.
+        dir_list = [str(d) for d in global_settings.get_scan_model_dirs()]
 
     # Create directories if needed
     for md in dir_list:

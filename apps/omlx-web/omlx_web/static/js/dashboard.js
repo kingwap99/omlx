@@ -182,7 +182,7 @@
             globalSettings: {
                 base_path: '',
                 server: { host: '127.0.0.1', port: 8000, log_level: 'info', sse_keepalive_mode: 'chunk', burst_decode_mode: 'balanced', preserve_mid_system_cache: true, gpu_keep_warm_idle_window: 300, distributed_inference_enabled: false, distributed_inference_active: false, max_audio_upload_size: '100MB' },
-                model: { model_dirs: [''], model_fallback: false, hide_helper_models: false },
+                model: { model_dirs: [''], scan_dirs: [], model_fallback: false, hide_helper_models: false },
                 memory: { prefill_memory_guard: true, memory_guard_tier: 'balanced', memory_guard_custom_ceiling_gb: 0 },
                 scheduler: { max_concurrent_requests: 8, embedding_batch_size: 32, chunked_prefill: false, prefill_priority: 'context', concurrent_priority: 'balanced' },
                 cache: { enabled: true, ssd_cache_dir: '', ssd_cache_unavailable: false, ssd_cache_max_size: 'auto', hot_cache_max_size: '0', hot_cache_write_through: false, ane_compile_cache: false, initial_cache_blocks: 256, hot_cache_only: false, gdn_snapshot_storage: 'auto', gdn_ssd_split_enabled: true, gdn_ssd_pending_max_size: '512MB', gdn_sidecar_precision: 'fp32' },
@@ -535,6 +535,18 @@
             // move name -> latest status row from /api/hf/models/move.
             hfMoves: {},
             _moveRefreshTimer: null,
+            // Row state for copying a model to a backup dir. A copy keeps the
+            // source, so unlike a move it never unloads or hides the model.
+            hfCopyDest: '',
+            hfCopyDialog: false,
+            hfCopyName: '',
+            hfCopyModel: null,
+            hfCopyId: null,
+            copyDirRows: [],
+            hfCopyError: '',
+            // copy name -> latest status row from /api/hf/models/copy.
+            hfCopies: {},
+            _copyRefreshTimer: null,
             // Lowercased repo ID -> {files, size} from the last update check.
             hfUpdates: {},
             hfUpdatesChecking: false,
@@ -1328,7 +1340,12 @@
                             ...this.globalSettings,
                             ...data,
                             server: { ...this.globalSettings.server, ...data.server },
-                            model: { ...this.globalSettings.model, ...data.model, model_dirs: modelDirs },
+                            model: {
+                                ...this.globalSettings.model,
+                                ...data.model,
+                                model_dirs: modelDirs,
+                                scan_dirs: data.model?.scan_dirs || [],
+                            },
                             memory: { ...this.globalSettings.memory, ...data.memory },
                             scheduler: { ...this.globalSettings.scheduler, ...data.scheduler },
                             cache: { ...this.globalSettings.cache, ...data.cache },
@@ -1500,6 +1517,7 @@
                             distributed_inference_enabled: this.globalSettings.server.distributed_inference_enabled,
                             max_audio_upload_size: this.globalSettings.server.max_audio_upload_size,
                             model_dirs: this.globalSettings.model.model_dirs.filter(d => d.trim()),
+                            scan_dirs: this.globalSettings.model.scan_dirs || [],
                             model_fallback: this.globalSettings.model.model_fallback,
                             hide_helper_models: this.globalSettings.model.hide_helper_models,
                             memory_prefill_memory_guard: this.globalSettings.memory.prefill_memory_guard,
@@ -8378,6 +8396,38 @@
                     .filter(Boolean);
             },
 
+            // Directories discovery may scan. An empty list means all of them,
+            // so an upgrade keeps listing every configured dir until opted out.
+            scanDirList() {
+                return (this.globalSettings.model.scan_dirs || [])
+                    .map(d => String(d || '').trim().replace(/\/+$/, ''))
+                    .filter(Boolean);
+            },
+
+            isModelDirScanned(path) {
+                const scanned = this.scanDirList();
+                if (!scanned.length) return true;
+                const target = String(path || '').trim().replace(/\/+$/, '');
+                return scanned.includes(target);
+            },
+
+            setModelDirScanned(index, enabled) {
+                const path = String(this.globalSettings.model.model_dirs[index] || '').trim().replace(/\/+$/, '');
+                if (!path) return;
+                // Materialise the whole list on the first change so the paths
+                // that stay scanned are explicit instead of implied.
+                const current = this.scanDirList().length
+                    ? this.scanDirList()
+                    : this.modelDirChoices().map(d => d.replace(/\/+$/, ''));
+                const next = current.filter(d => d !== path);
+                if (enabled) next.push(path);
+                this.globalSettings.model.scan_dirs = next;
+            },
+
+            addModelDir() {
+                this.globalSettings.model.model_dirs.push('');
+            },
+
             // Short readable label for a model dir path: the primary dir reads
             // as "Primary", an external volume shows its mount name
             // (/Volumes/SSD960/models -> SSD960), anything else the basename.
@@ -8559,6 +8609,161 @@
                 return window.t('models.manager.move_copying');
             },
 
+            // Directories that are valid copy targets: configured model dirs
+            // that are not the model's own directory.
+            backupDirChoices(model) {
+                const srcDir = String(model?.model_dir || '').replace(/\/+$/, '');
+                return this.modelDirChoices()
+                    .map(d => String(d).replace(/\/+$/, ''))
+                    .filter(d => d && d !== srcDir);
+            },
+
+            hfCopyRow(name) {
+                const wanted = String(name || '').toLowerCase();
+                const entries = Object.values(this.hfCopies || {})
+                    .filter(r => String(r.name || '').toLowerCase() === wanted);
+                return entries.length ? entries[entries.length - 1] : null;
+            },
+
+            copyActiveRow() {
+                return this.hfCopyId ? this.hfCopies[this.hfCopyId] || null : null;
+            },
+
+            copyPercent() {
+                const row = this.copyActiveRow();
+                if (!row) return 0;
+                if (row.status === 'done') return 100;
+                if (row.status === 'verifying') return 99;
+                const total = row.total_bytes || 0;
+                if (total <= 0) return 5;
+                return Math.min(95, Math.round(((row.moved_bytes || 0) / total) * 100));
+            },
+
+            copySizeBytes() {
+                return this.copyActiveRow()?.total_bytes || 0;
+            },
+
+            copyLabel(row) {
+                if (!row) return '';
+                if (row.status === 'starting') return window.t('models.manager.copy_starting');
+                if (row.status === 'verifying') return window.t('models.manager.copy_verifying');
+                if (row.status === 'done') return window.t('models.manager.move_done');
+                if (row.status === 'error') return row.error || window.t('models.manager.move_error');
+                const total = row.total_bytes || 0;
+                const done = row.moved_bytes || 0;
+                if (total > 0) {
+                    const pct = Math.min(99, Math.round((done / total) * 100));
+                    return `${window.t('models.manager.move_copying')} ${pct}% · ${this.formatFileSize(done)} / ${this.formatFileSize(total)}`;
+                }
+                return window.t('models.manager.move_copying');
+            },
+
+            async openCopyDialog(model) {
+                const targets = this.backupDirChoices(model);
+                if (!targets.length) {
+                    this.hfError = window.t('models.manager.copy_requires_dest');
+                    setTimeout(() => { this.hfError = ''; }, 5000);
+                    return;
+                }
+                this.hfCopyDialog = true;
+                this.hfCopyName = model.name;
+                this.hfCopyModel = model;
+                this.hfCopyError = '';
+                const running = this.hfCopyRow(model.name);
+                this.hfCopyId = running && running.status !== 'done'
+                    ? Object.keys(this.hfCopies).find(id => this.hfCopies[id] === running)
+                    : null;
+                // Prefer a destination that is not scanned: that is the backup
+                // volume this feature exists for.
+                this.hfCopyDest = targets.find(d => !this.isModelDirScanned(d)) || targets[0];
+                try {
+                    const response = await fetch('/admin/api/hf/model-dirs');
+                    if (response.ok) {
+                        const data = await response.json();
+                        this.copyDirRows = (data.dirs || [])
+                            .filter(d => targets.includes(String(d.path).replace(/\/+$/, '')))
+                            .map(d => ({
+                                ...d,
+                                path: String(d.path).replace(/\/+$/, ''),
+                                scanned: this.isModelDirScanned(d.path),
+                            }));
+                    }
+                } catch (err) {
+                    console.error('Failed to load model dirs:', err);
+                }
+                if (!this.copyDirRows.length) {
+                    this.copyDirRows = targets.map(path => ({
+                        path, exists: true, free_bytes: 0, scanned: this.isModelDirScanned(path),
+                    }));
+                }
+                if (running && running.status !== 'done') this.startCopyRefresh();
+            },
+
+            closeCopyDialog() {
+                const done = this.copyActiveRow() && this.copyActiveRow().status === 'done';
+                this.hfCopyDialog = false;
+                if (done) return;
+                this.hfCopyName = '';
+                this.hfCopyModel = null;
+                this.hfCopyId = null;
+            },
+
+            async copyHFModel(modelName) {
+                const dest = this.hfCopyDest;
+                if (!dest) return;
+                this.hfCopyError = '';
+                try {
+                    const response = await fetch('/admin/api/hf/models/copy', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ name: modelName, dest_dir: dest }),
+                    });
+                    if (response.ok) {
+                        const data = await response.json();
+                        this.hfCopies = { ...this.hfCopies, [data.copy.copy_id]: data.copy };
+                        this.hfCopyId = data.copy.copy_id;
+                        this.startCopyRefresh();
+                    } else {
+                        const data = await response.json().catch(() => ({}));
+                        this.hfCopyError = data.detail || window.t('js.error.copy_model_failed');
+                    }
+                } catch (err) {
+                    console.error('Failed to start model copy:', err);
+                    this.hfCopyError = window.t('js.error.copy_model_failed');
+                }
+            },
+
+            startCopyRefresh() {
+                this.stopCopyRefresh();
+                this._copyRefreshTimer = setInterval(() => this.refreshCopies(), 1000);
+            },
+
+            stopCopyRefresh() {
+                if (this._copyRefreshTimer) {
+                    clearInterval(this._copyRefreshTimer);
+                    this._copyRefreshTimer = null;
+                }
+            },
+
+            async refreshCopies() {
+                const id = this.hfCopyId;
+                if (!id) { this.stopCopyRefresh(); return; }
+                try {
+                    const response = await fetch(`/admin/api/hf/models/copy/${id}`);
+                    if (!response.ok) {
+                        if (response.status === 404) { this.stopCopyRefresh(); }
+                        return;
+                    }
+                    const data = await response.json();
+                    const row = data.copy;
+                    this.hfCopies = { ...this.hfCopies, [id]: row };
+                    if (row.status === 'done' || row.status === 'error') {
+                        this.stopCopyRefresh();
+                    }
+                } catch (err) {
+                    console.error('Failed to refresh model copy:', err);
+                }
+            },
             async moveHFModel(modelName) {
                 const dest = this.hfMoveDest;
                 if (!dest) return;
