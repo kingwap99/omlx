@@ -263,6 +263,47 @@ class TestUtilsPatch:
         assert (calls == [tmp_path]) is delegated
         assert (result[0] == "original") is delegated
 
+    def test_eager_load_evaluates_weights_in_bounded_chunks(
+        self, tmp_path, monkeypatch
+    ):
+        import mlx.core as mx
+        import mlx.nn as nn
+
+        from omlx.patches.deepseek_v4 import utils_patch
+
+        (tmp_path / "config.json").write_text(json.dumps({"model_type": "deepseek_v4"}))
+
+        class _Weights:
+            def __init__(self):
+                for index in range(17):
+                    setattr(self, f"w{index}", mx.zeros((2, 2)))
+
+        class CapturingModel(nn.Module):
+            def __init__(self, args):
+                super().__init__()
+                self.weights = _Weights()
+
+        patched = utils_patch._build_patched_load_model()
+        monkeypatch.setattr(utils_patch, "_load_safetensors", lambda path: {})
+
+        chunk_sizes = []
+        monkeypatch.setattr(
+            mx,
+            "eval",
+            lambda arrays: chunk_sizes.append(len(arrays)),
+        )
+
+        patched(
+            tmp_path,
+            strict=False,
+            get_model_classes=lambda config: (
+                CapturingModel,
+                SimpleNamespace(from_dict=lambda c: None),
+            ),
+        )
+
+        assert chunk_sizes == [8, 8, 1]
+
 
 class TestBatchCacheConversion:
     """Model-owned caches retain batch conversion with upstream cache creation."""

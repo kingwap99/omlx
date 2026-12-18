@@ -276,7 +276,9 @@ def _build_patched_load_model() -> Callable:
         model.load_weights(list(weights.items()), strict=strict)
 
         if not lazy:
-            mx.eval(model.parameters())
+            from ...utils.model_loading import materialize_lazy_state
+
+            materialize_lazy_state(model)
 
         return model, config
 

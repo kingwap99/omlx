@@ -1252,6 +1252,29 @@ class TestMaterializeLazyState:
 
         assert chunk_sizes == [8, 8, 1]
 
+    def test_caps_each_chunk_by_bytes_for_cold_volume_reads(self, monkeypatch):
+        import mlx.core as mx
+        import mlx.nn as nn
+
+        class _Model(nn.Module):
+            def __init__(self):
+                super().__init__()
+                # Four 200 MB arrays each exceed the 128 MB cap on their own.
+                self.tensors = [
+                    mx.zeros((50_000_000,), dtype=mx.float32) for _ in range(4)
+                ]
+
+        chunk_sizes = []
+        monkeypatch.setattr(
+            model_loading.mx,
+            "eval",
+            lambda arrays: chunk_sizes.append(len(arrays)),
+        )
+
+        model_loading.materialize_lazy_state(_Model())
+
+        assert chunk_sizes == [1, 1, 1, 1]
+
     def test_covers_arrays_in_plain_helper_objects(self):
         """Lazy arrays hidden in non-Module helpers must be materialized.
 

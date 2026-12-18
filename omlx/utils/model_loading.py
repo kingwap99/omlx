@@ -41,6 +41,11 @@ _RUNTIME_TEXT_PREFIX = "language_model.model."
 
 _MATERIALIZE_EVAL_CHUNK = 8
 
+# A cold read from a network or external volume runs inside the Metal command
+# buffer that evaluates the arrays, at roughly 0.1 GB/s. Bound the bytes per
+# buffer so a chunk waits far inside the driver's 10 s watchdog (#2098, #5960).
+_MATERIALIZE_EVAL_CHUNK_BYTES = 128 * 1024 * 1024
+
 _MLX_LM_LOAD_CONFIG_PATCHED = False
 _vlm_trust_remote_code = ContextVar("omlx_vlm_trust_remote_code", default=False)
 
@@ -1696,8 +1701,19 @@ def materialize_lazy_state(model: Any) -> None:
         # "[METAL] Command buffer execution failed: Caused GPU Timeout Error
         # (kIOGPUCommandBufferCallbackErrorTimeout)". Chunking bounds each
         # command buffer; small models see only a handful of chunks. See #3179.
-        for start in range(0, len(arrays), _MATERIALIZE_EVAL_CHUNK):
-            mx.eval(arrays[start : start + _MATERIALIZE_EVAL_CHUNK])
+        start = 0
+        while start < len(arrays):
+            end = start + 1
+            nbytes = arrays[start].nbytes
+            while (
+                end < len(arrays)
+                and end - start < _MATERIALIZE_EVAL_CHUNK
+                and nbytes + arrays[end].nbytes <= _MATERIALIZE_EVAL_CHUNK_BYTES
+            ):
+                nbytes += arrays[end].nbytes
+                end += 1
+            mx.eval(arrays[start:end])
+            start = end
 
 
 def checkpoint_has_bf16_leaves(model_path: str) -> bool:
