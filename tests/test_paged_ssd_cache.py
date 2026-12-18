@@ -5157,7 +5157,7 @@ class TestManagersShareOneDirectory:
             size = self._save(b, b"\x21" * 32).stat().st_size
             a._disk_usage_cache = None
             usage = shutil.disk_usage(tmp_path)._replace(free=free)
-            with patch("shutil.disk_usage", return_value=usage):
+            with patch("omlx.cache.paged_ssd_cache._disk_usage", return_value=usage):
                 assert a._get_effective_max_size() == (size + free) // 2
         finally:
             a.close()
