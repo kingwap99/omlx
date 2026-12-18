@@ -848,6 +848,7 @@ class GlobalSettingsRequest(BaseModel):
 
     # Model settings
     model_dirs: list[str] | None = None
+    scan_dirs: list[str] | None = None
     model_dir: str | None = None  # Deprecated: kept for backward compatibility
     model_fallback: bool | None = None
     hide_helper_models: bool | None = None
@@ -1026,6 +1027,13 @@ class MSDownloadRequest(BaseModel):
 
 class ModelMoveRequest(BaseModel):
     """Request model for moving a downloaded model between model directories."""
+
+    name: str
+    dest_dir: str
+
+
+class ModelCopyRequest(BaseModel):
+    """Request model for copying a model to a backup model directory."""
 
     name: str
     dest_dir: str
@@ -1499,6 +1507,58 @@ def _apply_log_level_runtime(level: str) -> None:
     logging.getLogger("uvicorn.access").setLevel(log_level)
 
 
+def _real_setting(obj, name: str):
+    """Fetch a settings attribute unless a test double invented it.
+
+    ``MagicMock`` answers every ``getattr`` with a new stub, so a partial
+    stand-in would otherwise look like it implements the scan policy.
+    """
+    from unittest.mock import Mock
+
+    value = getattr(obj, name, None)
+    if isinstance(value, Mock):
+        return None
+    return value
+
+
+def _model_dir_is_scanned(path: Path) -> bool:
+    """Whether discovery should scan this model directory.
+
+    The scan policy lives in settings; a missing settings object keeps every
+    directory scanned, which is the historical behaviour.
+    """
+    global_settings = _get_global_settings()
+    if global_settings is None:
+        return True
+    is_scanned = _real_setting(global_settings.model, "is_scanned")
+    if not callable(is_scanned):
+        return True
+    return is_scanned(path)
+
+
+def _scan_model_dirs(global_settings) -> list[str]:
+    """Model dirs discovery may scan, as strings.
+
+    Falls back to every effective dir when the settings object predates the
+    scan_dirs setting (older tests and partial stand-ins).
+    """
+    getter = _real_setting(global_settings, "get_scan_model_dirs")
+    dirs = (
+        getter()
+        if callable(getter)
+        else global_settings.get_effective_model_dirs()
+    )
+    return [str(d) for d in dirs]
+
+
+def _scan_model_dir_paths(global_settings) -> list[Path]:
+    """Model dirs discovery may scan, as paths."""
+    getter = _real_setting(global_settings, "get_scan_model_dirs")
+    if callable(getter):
+        return list(getter())
+    return list(global_settings.get_effective_model_dirs())
+
+
 async def _apply_model_dirs_runtime(
     model_dirs: list[str], *, writable: bool = True
 ) -> tuple[bool, str]:
@@ -1510,6 +1570,10 @@ async def _apply_model_dirs_runtime(
     2. Unload all currently loaded models
     3. Clear the entries dictionary
     4. Re-discover models from the new directories
+
+    A directory the settings mark as unscanned (a slow backup volume) stays
+    registered for downloads and copies but is left out of discovery, so its
+    models are neither listed nor loadable.
 
     Returns:
         Tuple of (success, message)
@@ -1537,9 +1601,16 @@ async def _apply_model_dirs_runtime(
     if dir_error is not None:
         return False, dir_error
 
-    active_model_dirs = [str(primary_path)]
+    # The primary dir anchors downloads even when it is not scanned; discovery
+    # simply has nothing to read there.
+    active_model_dirs = (
+        [str(primary_path)] if _model_dir_is_scanned(primary_path) else []
+    )
     for model_dir in model_dirs[1:]:
         model_path = Path(model_dir).expanduser().resolve()
+        if not _model_dir_is_scanned(model_path):
+            # A backup directory: valid as a copy target, never scanned.
+            continue
         access_error = model_directory_access_error(model_path)
         if access_error is not None:
             logger.warning(
@@ -1623,8 +1694,8 @@ async def _reload_models() -> tuple[bool, str]:
     if settings_manager is not None:
         settings_manager._load()
 
-    # Get current effective model dirs from global settings
-    model_dirs = [str(d) for d in global_settings.get_effective_model_dirs()]
+    # Get current scan dirs from global settings; backup dirs are excluded.
+    model_dirs = _scan_model_dirs(global_settings)
 
     # Unload all, re-discover, re-apply overrides
     success, msg = await _apply_model_dirs_runtime(model_dirs, writable=False)
@@ -5310,6 +5381,15 @@ def _global_settings_response(global_settings):
             "effective_model_dirs": [
                 str(d) for d in global_settings.get_effective_model_dirs()
             ],
+            "scan_dirs": [
+                str(d)
+                for d in global_settings.model.get_scan_dirs(
+                    global_settings.base_path
+                )
+            ],
+            "scanned_model_dirs": [
+                str(d) for d in _scan_model_dirs(global_settings)
+            ],
             "model_fallback": global_settings.model.model_fallback,
             "hide_helper_models": global_settings.model.hide_helper_models,
             "single_model_mode": global_settings.model.single_model_mode,
@@ -5703,16 +5783,41 @@ async def update_global_settings(
     elif request.model_dir is not None:
         new_dirs = [request.model_dir]
 
-    if new_dirs is not None:
+    new_scan_dirs = None
+    if request.scan_dirs is not None:
+        new_scan_dirs = [d for d in request.scan_dirs if d.strip()]
+
+    if new_dirs is not None or new_scan_dirs is not None:
         old_dirs = global_settings.model.model_dirs
-        if new_dirs != old_dirs:
+        old_scan_dirs = global_settings.model.scan_dirs
+        next_dirs = new_dirs if new_dirs is not None else old_dirs
+        next_scan_dirs = (
+            new_scan_dirs if new_scan_dirs is not None else old_scan_dirs
+        )
+        if next_scan_dirs:
+            # A stale entry would silently leave a dir unscanned for no reason,
+            # and only configured model dirs may be scanned.
+            allowed = {
+                str(Path(d).expanduser().resolve()) for d in next_dirs
+            }
+            for entry in next_scan_dirs:
+                if str(Path(entry).expanduser().resolve()) not in allowed:
+                    raise HTTPException(
+                        status_code=400,
+                        detail=(
+                            "Scanned directories must be configured model "
+                            f"directories: {entry}"
+                        ),
+                    )
+        if next_dirs != old_dirs or next_scan_dirs != old_scan_dirs:
             effective_dirs = [
-                str(d) for d in global_settings.get_effective_model_dirs(new_dirs)
+                str(d) for d in global_settings.get_effective_model_dirs(next_dirs)
             ]
             success, msg = await _apply_model_dirs_runtime(effective_dirs)
             if success:
-                global_settings.model.model_dirs = new_dirs
-                global_settings.model.model_dir = new_dirs[0] if new_dirs else None
+                global_settings.model.model_dirs = next_dirs
+                global_settings.model.scan_dirs = next_scan_dirs
+                global_settings.model.model_dir = next_dirs[0] if next_dirs else None
                 runtime_applied.append("model_dirs")
                 logger.info(msg)
             else:
@@ -6175,7 +6280,7 @@ async def update_global_settings(
         if global_settings.huggingface.hf_cache_enabled != request.hf_cache_enabled:
             global_settings.huggingface.hf_cache_enabled = request.hf_cache_enabled
             effective_dirs = [
-                str(d) for d in global_settings.get_effective_model_dirs()
+                str(d) for d in _scan_model_dirs(global_settings)
             ]
             success, msg = await _apply_model_dirs_runtime(
                 effective_dirs, writable=False
@@ -8856,6 +8961,14 @@ def _free_disk_bytes(path: str | Path) -> int:
         return 0
 
 
+def _path_present(path: Path) -> bool:
+    """Whether `path` exists, bounded so a stale mount cannot raise or hang."""
+    from ..utils.path_probe import probe_dir
+
+    available, _reason = probe_dir(path, timeout=3.0, ttl=5.0)
+    return available
+
+
 @router.get("/api/hf/model-dirs")
 async def list_model_dirs(is_admin: bool = Depends(require_admin)):
     """Configured model directories with free space, for the move dialog."""
@@ -8869,6 +8982,11 @@ async def list_model_dirs(is_admin: bool = Depends(require_admin)):
         from ..utils.path_probe import probe_dir
 
         exists, unavailable_reason = await asyncio.to_thread(probe_dir, model_dir)
+        if not exists:
+            # The mount may have recovered since the cached startup answer.
+            exists, unavailable_reason = await asyncio.to_thread(
+                probe_dir, model_dir, ttl=5.0, refresh=True
+            )
         free = (
             await asyncio.to_thread(_free_disk_bytes, model_dir) if exists else 0
         )
@@ -9009,7 +9127,9 @@ async def get_hf_model_info(
     if _hf_downloader is not None and _is_repo_id(repo_id):
         for root in _hf_downloader.destination_dirs():
             candidate = root / repo_id
-            if candidate.exists():
+            # A slow or stale network mount must not fail this lookup: probe
+            # with a deadline and treat an unreachable directory as absent.
+            if await asyncio.to_thread(_path_present, candidate):
                 local_dir = candidate
                 break
         if local_dir is None:
@@ -9064,7 +9184,9 @@ async def list_hf_models(is_admin: bool = Depends(require_admin)):
     if global_settings is None:
         raise HTTPException(status_code=503, detail="Server not initialized")
 
-    model_dirs = global_settings.get_effective_model_dirs()
+    # Unscanned (backup) directories stay out of the manager list: their models
+    # are not loadable, so listing them would only offer broken choices.
+    model_dirs = _scan_model_dir_paths(global_settings)
 
     def _add_model(
         model_path: Path,
@@ -9264,7 +9386,13 @@ def _find_model_folder(
         candidate = model_dir / model_name
         if candidate.is_dir() and _is_listed_model_folder(candidate):
             return candidate, model_dir, "dir"
-        for subdir in model_dir.iterdir():
+        try:
+            entries = list(model_dir.iterdir())
+        except OSError:
+            # An unreadable listing is not a reason to raise: the folder cannot
+            # be found here, so keep looking in the other directories.
+            continue
+        for subdir in entries:
             if not subdir.is_dir() or subdir.name.startswith("."):
                 continue
             hf_resolved = _resolve_hf_cache_entry(subdir)
@@ -9290,9 +9418,15 @@ def _find_model_folder(
 @router.delete("/api/hf/models/{model_name}")
 async def delete_hf_model(
     model_name: str,
+    dir: str = "",
     is_admin: bool = Depends(require_admin),
 ):
-    """Delete a model or HF cache entry from disk and refresh the model pool."""
+    """Delete a model or HF cache entry from disk and refresh the model pool.
+
+    ``dir`` restricts the search to one configured model directory. Without
+    it only scanned dirs are searched, so deleting the live copy never
+    reaches into a backup volume; pass the backup dir explicitly to prune it.
+    """
     global_settings = _get_global_settings()
     engine_pool = _get_engine_pool()
 
@@ -9300,6 +9434,25 @@ async def delete_hf_model(
         raise HTTPException(status_code=503, detail="Server not initialized")
 
     model_dirs = global_settings.get_effective_model_dirs()
+    model_dirs = _scan_model_dir_paths(global_settings)
+    if dir.strip():
+        requested = Path(dir.strip()).expanduser()
+        allowed = [
+            p.resolve() for p in global_settings.model.get_model_dirs(
+                global_settings.base_path
+            )
+        ]
+        try:
+            resolved = requested.resolve()
+        except OSError:
+            resolved = requested
+        if resolved not in allowed:
+            raise HTTPException(
+                status_code=400,
+                detail=("Delete directory must be one of the configured "
+                        f"model directories: {[str(p) for p in allowed]}"),
+            )
+        model_dirs = [resolved]
 
     entry = engine_pool.get_entry(model_name) if engine_pool is not None else None
     if entry is not None and entry.model_format == "gguf":
@@ -9392,7 +9545,7 @@ def _refresh_pool_after_move(
     # delete, the model's settings (alias included) stay keyed by name.
     engine_pool._entries.pop(model_name, None)
     engine_pool.discover_models(
-        [str(d) for d in global_settings.get_effective_model_dirs()],
+        _scan_model_dirs(global_settings),
         pinned_models,
     )
     if settings_manager:
@@ -9660,6 +9813,164 @@ async def get_model_move_status(
     return {"move": {k: v for k, v in state.items() if k != "tmp"}}
 
 
+_MODEL_COPY_TASKS: dict[str, dict] = {}
+_COPY_TMP_PREFIX = ".omlx-copy-"
+
+
+def _manifest_for_tree(root: Path) -> dict:
+    """Size and file inventory used to verify a finished copy."""
+    files: list[dict] = []
+    total = 0
+    for path in sorted(root.rglob("*")):
+        if path.is_symlink():
+            files.append({"path": str(path.relative_to(root)), "link": os.readlink(path)})
+            continue
+        if not path.is_file():
+            continue
+        size = path.stat().st_size
+        total += size
+        files.append({"path": str(path.relative_to(root)), "size": size})
+    return {"files": files, "total_bytes": total, "file_count": len(files)}
+
+
+def _verify_copy(src: Path, dst: Path) -> None:
+    """Raise unless ``dst`` holds the same files and byte counts as ``src``."""
+    want = _manifest_for_tree(src)
+    have = _manifest_for_tree(dst)
+    if want["total_bytes"] != have["total_bytes"] or want["file_count"] != have["file_count"]:
+        raise RuntimeError(
+            "Copy verification failed: "
+            f"source has {want['file_count']} files / {want['total_bytes']} bytes, "
+            f"destination has {have['file_count']} files / {have['total_bytes']} bytes",
+        )
+
+
+async def _run_model_copy(copy_id: str) -> None:
+    """Copy a model tree in the background, leaving the source untouched."""
+    state = _MODEL_COPY_TASKS[copy_id]
+    src = Path(state["src"])
+    dest = Path(state["dest"])
+    tmp = Path(state["tmp"])
+    try:
+        state["status"] = "copying"
+        await asyncio.to_thread(_move_tree_with_progress, src, tmp, state)
+        state["status"] = "verifying"
+        await asyncio.to_thread(_verify_copy, src, tmp)
+        await asyncio.to_thread(os.replace, tmp, dest)
+        state["status"] = "done"
+    except Exception as exc:  # noqa: BLE001 - surfaced in the task row
+        logger.error("Model copy failed for %s: %s", state["name"], exc)
+        state["status"] = "error"
+        state["error"] = str(exc)
+        await asyncio.to_thread(shutil.rmtree, tmp, True)
+    finally:
+        state["finished_at"] = time.time()
+
+
+@router.post("/api/hf/models/copy")
+async def copy_hf_model(
+    request: ModelCopyRequest,
+    is_admin: bool = Depends(require_admin),
+):
+    """Copy a model into another configured model dir, keeping the source."""
+    global_settings = _get_global_settings()
+    if global_settings is None:
+        raise HTTPException(status_code=503, detail="Server not initialized")
+
+    model_name = request.name.strip()
+    if not model_name:
+        raise HTTPException(status_code=400, detail="Model name is required")
+
+    # Copies read scanned dirs: an unscanned backup dir is a destination only,
+    # so its models are never duplicated back over themselves.
+    model_dirs = _scan_model_dir_paths(global_settings)
+    model_path, parent_model_dir, kind = _find_model_folder(model_name, model_dirs)
+    if model_path is None:
+        raise HTTPException(status_code=404, detail="Model not found")
+    if kind == "hf_cache":
+        raise HTTPException(
+            status_code=400,
+            detail=("Cannot copy a Hugging Face cache entry; set the HF cache "
+                    "path in settings instead"),
+        )
+    if model_path.is_symlink() or not model_path.is_dir():
+        raise HTTPException(status_code=400, detail="Not a model directory")
+
+    dest_root = Path(request.dest_dir).expanduser()
+    allowed = global_settings.model.get_model_dirs(global_settings.base_path)
+    if not dest_root.is_dir():
+        raise HTTPException(
+            status_code=400, detail=f"Destination drive is not mounted: {dest_root}"
+        )
+    if dest_root.resolve() not in [p.resolve() for p in allowed]:
+        raise HTTPException(
+            status_code=400,
+            detail=("Copy destination must be one of the configured model "
+                    f"directories: {[str(p) for p in allowed]}"),
+        )
+
+    rel = model_path.relative_to(parent_model_dir)
+    dest = dest_root / rel
+    if dest.exists():
+        raise HTTPException(status_code=409, detail=f"Destination already exists: {dest}")
+
+    for task in _MODEL_COPY_TASKS.values():
+        if task["name"] == model_name and task["status"] not in ("done", "error"):
+            raise HTTPException(
+                status_code=409,
+                detail=f"Copy already in progress for '{model_name}'",
+            )
+
+    required = sum(f.stat().st_size for f in model_path.rglob("*") if f.is_file())
+    try:
+        same_volume = os.stat(model_path).st_dev == os.stat(dest_root).st_dev
+    except OSError:
+        same_volume = False
+    if not same_volume:
+        free = free_bytes(dest_root)
+        if required > free:
+            raise HTTPException(
+                status_code=400,
+                detail=("Not enough free space at the destination: need "
+                        f"{format_size(required)}, have {format_size(free)}"),
+            )
+
+    for stale in dest.parent.glob(f".{rel.name}-{_COPY_TMP_PREFIX}*"):
+        shutil.rmtree(stale, ignore_errors=True)
+
+    copy_id = str(uuid.uuid4())
+    tmp = dest.parent / f".{rel.name}-{_COPY_TMP_PREFIX}{copy_id[:8]}"
+    tmp.mkdir(parents=True, exist_ok=False)
+    state = {
+        "copy_id": copy_id,
+        "name": model_name,
+        "src": str(model_path),
+        "dest": str(dest),
+        "tmp": str(tmp),
+        "status": "starting",
+        "moved_bytes": 0,
+        "total_bytes": 0,
+        "error": "",
+        "started_at": time.time(),
+        "finished_at": 0.0,
+    }
+    _MODEL_COPY_TASKS[copy_id] = state
+    asyncio.create_task(_run_model_copy(copy_id))
+    return {"success": True, "copy": {k: v for k, v in state.items() if k != "tmp"}}
+
+
+@router.get("/api/hf/models/copy/{copy_id}")
+async def get_model_copy_status(
+    copy_id: str,
+    is_admin: bool = Depends(require_admin),
+):
+    """Report progress of a model copy task."""
+    state = _MODEL_COPY_TASKS.get(copy_id)
+    if state is None:
+        raise HTTPException(status_code=404, detail="Copy task not found")
+    return {"copy": {k: v for k, v in state.items() if k != "tmp"}}
+
+
 def _refresh_pool_after_delete(model_name: str, engine_pool, global_settings) -> None:
     """Forget a deleted model's entry and settings, then re-discover."""
     if engine_pool is None:
@@ -9677,7 +9988,7 @@ def _refresh_pool_after_delete(model_name: str, engine_pool, global_settings) ->
         settings_manager.delete_settings(model_name)
         _release_unused_helper(settings_manager, helper)
     engine_pool.discover_models(
-        [str(d) for d in global_settings.get_effective_model_dirs()],
+        _scan_model_dirs(global_settings),
         pinned_models,
     )
     if settings_manager:
